@@ -50,6 +50,15 @@ test("reset() / loadRom()", (t) => {
         assert.equal(cpu.stack.length, 16);
     });
 
+    t.test("rejects a ROM that does not fit in memory", () => {
+        var cpu = makeCpu();
+        var oversizedRom = new Uint8Array(4096 - 0x200 + 1);
+        cpu.loadRom([0xab]);
+        assert.throws(function () { cpu.loadRom(oversizedRom); }, /does not fit/);
+        assert.throws(function () { cpu.reset(oversizedRom); }, /does not fit/);
+        assert.equal(cpu.memory[0x200], 0xab);
+    });
+
     t.test("loads font sprites at 0x50", () => {
         var cpu = makeCpu();
         assert.deepEqual(
@@ -194,11 +203,11 @@ test("skip opcodes advance pc correctly through step()", (t) => {
         cpu.V[0] = v0;
         cpu.V[1] = v1;
         loadWords(cpu, [skipOpcode, 0x60aa]);
-        cpu.step();
+        var line = cpu.step();
         var pcAfterSkip = cpu.pc;
         if (pcAfterSkip === 0x202)
             cpu.step(); // execute the marker
-        return { cpu: cpu, pcAfterSkip: pcAfterSkip };
+        return { cpu: cpu, pcAfterSkip: pcAfterSkip, line: line };
     }
 
     t.test("3XNN skips when VX equals NN", () => {
@@ -239,6 +248,7 @@ test("skip opcodes advance pc correctly through step()", (t) => {
 
     t.test("5XYn only skips for n == 0", () => {
         var r = runSkip(0x5013, 3, 3);
+        assert.equal(r.line, "200:5013 !!! Unknown op code !!!");
         assert.equal(r.pcAfterSkip, 0x202);
         assert.equal(r.cpu.V[0], 0xaa);
     });
@@ -255,9 +265,11 @@ test("skip opcodes advance pc correctly through step()", (t) => {
         assert.equal(r.cpu.V[0], 0xaa);
     });
 
-    t.test("9XYn currently skips for n != 0 as well (pins pre-existing divergence from spec)", () => {
+    t.test("9XYn only skips for n == 0", () => {
         var r = runSkip(0x9013, 2, 3);
-        assert.equal(r.pcAfterSkip, 0x204);
+        assert.equal(r.line, "200:9013 !!! Unknown op code !!!");
+        assert.equal(r.pcAfterSkip, 0x202);
+        assert.equal(r.cpu.V[0], 0xaa);
     });
 });
 

@@ -2,7 +2,6 @@ canvas#output {
 	width:640px;
 	height:320px;
 	background-color:#000;
-	color:#fff;
 	-moz-image-rendering: -moz-crisp-edges;
 	image-rendering: pixelated;
 }

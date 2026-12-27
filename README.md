@@ -3,7 +3,7 @@
 Building a simple Chip-8 emulator in JavaScript. The emulation core has no
 DOM dependencies, and is covered by unit tests.
 
-See it in action [https://home.cloudmotion.com/chip8/](https://home.cloudmotion.com/chip8/)
+See it in action [https://home.softwerry.com/chip8/](https://home.softwerry.com/chip8/)
 
 ## Files
 
@@ -22,7 +22,8 @@ See it in action [https://home.cloudmotion.com/chip8/](https://home.cloudmotion.
 
 ### `chip8-core.js` — the CPU
 
-Everything the emulator *is* lives here, in a `Chip8` class:
+Everything the emulator *is* lives here, in the `Chip8` constructor and its
+prototype methods:
 
 - **State:** 4 KiB `memory`, 16 `V` registers (V0–VF), index register `I`,
   program counter `pc`, 16-slot `stack` with `sp`, `delayTimer` /
@@ -30,13 +31,15 @@ Everything the emulator *is* lives here, in a `Chip8` class:
   `waitingForKey`, `keyTarget`).
 - **`reset(rom)` / `loadRom(bytes)`** — zero all state, load the 80-byte
   font sprites (16 glyphs × 5 rows) at `0x50`–`0x9F` and rom bytes at `0x200`.
+  `loadRom` rejects ROMs that are too large for the remaining memory.
 - **`step()`** — fetch/decode/execute one 16-bit opcode at `pc` and advance
   `pc`. Returns the executed instruction as a log line
   (e.g. `"200:6001 Sets V0 to 1"`); frontends decide where to print it.
 - **`run(opcode)`** — the opcode interpreter (00E0 through FX65).
 - **`drawSprite(xReg, yReg, rows)`** — DXYN: XOR-draws `rows` bytes from `I`
   at `(VX, VY)`, sets VF on pixel collision, wraps at the screen edges.
-- **`tickTimers()`** — decrement the delay/sound timers once per step.
+- **`tickTimers()`** — decrement the delay/sound timers once per 60 Hz timer
+  tick. The browser schedules these ticks independently of instruction speed.
 - **`keyDown(key)` / `keyUp(key)`** — keys are hex names (`"0"`–`"9"`,
   `"A"`–`"F"`); `keyDown` also resolves a pending key-wait (FX0A) by storing
   the key in the target V register.
@@ -61,17 +64,17 @@ pattern row by row, then idles in a self-loop at `0x21c`.
 Thin glue around the CPU: creates the machine, loads the ROM selected in the
 `#rom-select` dropdown (fetched from `roms/`; a sequence number discards a
 stale load if a newer ROM is picked mid-flight), renders the framebuffer to
-the 64×32 canvas on every animation frame, maps browser key codes to Chip-8
-keys, and drives the core at a selectable 2×/10×/100×/1000× multiple of the
-base 60 steps/s rate (`#speed-select`). Both dropdowns read their initial
-values from the `?rom=` / `?speed=` URL parameters (validated against the
-available options; unknown values log a warning and fall back to the
-defaults) and rewrite their parameter on change, so the current selection can
-be shared as a link. Run/Pause/Step/Reset buttons and `R` control execution;
-changing the ROM dropdown loads and resets the machine with the new ROM. The
-instruction log is appended to the `#log` paragraph (last 50 lines, at most
-10 lines per frame — so at 100× it shows a sample of the executed
-instructions).
+the 64×32 canvas on every animation frame, and maps browser key codes to Chip-8
+keys. Instruction pacing follows the selectable 2×/10×/100×/1000× multiple of
+the base 60 steps/s rate (`#speed-select`), while delay and sound timers advance
+at an independent 60 Hz rate. Both dropdowns read their initial values from the
+`?rom=` / `?speed=` URL parameters (validated against the available options;
+unknown values log a warning and fall back to the defaults) and rewrite their
+parameter on change, so the current selection can be shared as a link.
+Run/Pause/Step/Reset buttons and `R` control execution; changing the ROM
+dropdown loads and resets the machine with the new ROM. The instruction log is
+appended to the `#log` paragraph (last 50 lines, at most 10 lines per frame —
+so at 100× it shows a sample of the executed instructions).
 
 ## Running
 
@@ -83,7 +86,9 @@ work.
 
 The `#rom-select` dropdown picks which ROM from `roms/` to run; choosing one
 loads and resets the machine. Run/Pause/Step/Reset buttons and `R` control
-execution; `Step` executes a single instruction while paused.
+execution; `Step` executes a single instruction while paused. Automatic
+instruction and timer clocks stop while paused and resume without catching up
+on the paused time.
 
 The initial ROM and speed can be set via the `?rom=` and `?speed=` URL
 parameters (e.g. `index.html?rom=brick.ch8&speed=100`); unknown or missing
@@ -103,9 +108,10 @@ node --test     # equivalent, no npm needed
 Unit tests cover every opcode group (including VF carry/borrow/shift
 flags), PC math for all skip/jump/call opcodes, sprite drawing and XOR
 collision, key handling (including the `keymap.js` physical-code mapping),
-timers, `step()` mechanics, loading the ROM files from `roms/`, and two
-seeded end-to-end runs: `maze1.ch8` (`Math.random` stubbed for determinism,
-pinned to the exact final PC, register values, and 512-pixel screen) and
+timers, `step()` mechanics, invalid opcode variants, ROM-size validation,
+loading the ROM files from `roms/`, and two seeded end-to-end runs:
+`maze1.ch8` (`Math.random` stubbed for determinism, pinned to the exact final
+PC, register values, and 512-pixel screen) and
 `brick.ch8` (paddle moves left/right in response to keys 4/6).
 
 ## Requirements

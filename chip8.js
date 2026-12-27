@@ -1,184 +1,246 @@
-var cpu = new Chip8();
-var currentRom = null;
-var romLoadSeq = 0;
+const cpu = new Chip8();
+let currentRom = null;
+let romLoadSequence = 0;
+
+const canvas = document.getElementById("output");
+const ctx = canvas.getContext("2d");
+const runButton = document.getElementById("btn-run");
+const pauseButton = document.getElementById("btn-pause");
+const stepButton = document.getElementById("btn-step");
+const resetButton = document.getElementById("btn-reset");
+const romSelect = document.getElementById("rom-select");
+const speedSelect = document.getElementById("speed-select");
+const logElement = document.getElementById("log");
+
+const SCREEN_WIDTH = Chip8.SCREEN_WIDTH;
+const SCREEN_HEIGHT = Chip8.SCREEN_HEIGHT;
+const BASE_STEP_MS = 1000 / 60;
+const TIMER_INTERVAL_MS = 1000 / 60;
+const MAX_FRAME_GAP_MS = 250;
+const MAX_STEPS_PER_FRAME = 1000;
+const MAX_LOG_NODES = 100;
+const MAX_LOG_LINES_PER_FRAME = 10;
+const SPEEDS = [2, 10, 100, 1000];
+
+let speed = 2;
+let stepMs = BASE_STEP_MS / speed;
+let running = true;
+
+// Instruction pacing follows the selected speed; timers always follow 60 Hz.
+const timing = {
+    previousFrameTime: 0,
+    instructionMs: 0,
+    timerMs: 0
+};
+
+function resetTiming(now) {
+    timing.previousFrameTime = now;
+    timing.instructionMs = 0;
+    timing.timerMs = 0;
+}
 
 function loadRom(name) {
-    var seq = ++romLoadSeq;
+    const sequence = ++romLoadSequence;
     loadRomFile(name)
         .then(function (bytes) {
-            if (seq !== romLoadSeq)
-                return; // stale: a newer ROM was selected while this was loading
-            currentRom = bytes;
+            if (sequence !== romLoadSequence)
+                return; // A newer ROM was selected while this one was loading.
+
             cpu.reset(bytes);
+            currentRom = bytes;
+            resetTiming(performance.now());
             log("Loaded " + name + " (" + bytes.length + " bytes)");
         })
         .catch(function (err) {
-            if (seq !== romLoadSeq)
-                return;
-            log(err.message);
+            if (sequence === romLoadSequence)
+                log(err.message);
         });
 }
 
-var canvas;
-var ctx;
-var lastTime;
-var baseStepMs = 1000 / 60;
-var SPEEDS = [2, 10, 100, 1000];
-var speed = 2; // multiple of the base 60 steps/s rate
-var stepMs = baseStepMs / speed;
-var running = true;
-
 function render() {
     ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, 64, 32);
+    ctx.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
     ctx.fillStyle = "#fff";
-    var x, y;
-    for (y = 0; y < 32; y++)
-        for (x = 0; x < 64; x++)
-            if (cpu.screen[y * 64 + x])
+
+    for (let y = 0; y < SCREEN_HEIGHT; y++) {
+        for (let x = 0; x < SCREEN_WIDTH; x++) {
+            if (cpu.screen[y * SCREEN_WIDTH + x])
                 ctx.fillRect(x, y, 1, 1);
+        }
+    }
+}
+
+function advanceTimers(elapsedMs) {
+    timing.timerMs += elapsedMs;
+    while (timing.timerMs >= TIMER_INTERVAL_MS) {
+        timing.timerMs -= TIMER_INTERVAL_MS;
+        cpu.tickTimers();
+    }
+}
+
+function executeInstructions(elapsedMs) {
+    timing.instructionMs += elapsedMs;
+    let steps = 0;
+    let logged = 0;
+
+    while (timing.instructionMs >= stepMs && steps < MAX_STEPS_PER_FRAME) {
+        timing.instructionMs -= stepMs;
+        if (currentRom && !cpu.waitingForKey) {
+            const line = cpu.step();
+            if (logged < MAX_LOG_LINES_PER_FRAME) {
+                log(line);
+                logged += 1;
+            }
+        }
+        steps += 1;
+    }
+
+    // Do not let a slow frame create an ever-growing backlog at high speeds.
+    if (steps === MAX_STEPS_PER_FRAME && timing.instructionMs >= stepMs)
+        timing.instructionMs %= stepMs;
 }
 
 function frame(now) {
-    if (running) {
-        if (now - lastTime > 250)
-            lastTime = now - stepMs;
-        var steps = 0;
-        var logged = 0;
-        while (now - lastTime >= stepMs && steps < 1000) {
-            lastTime += stepMs;
-            cpu.tickTimers();
-            if (currentRom && !cpu.waitingForKey) {
-                var line = cpu.step();
-                if (logged < 10) { // keep the log DOM work bounded at high speeds
-                    log(line);
-                    logged += 1;
-                }
-            }
-            steps += 1;
-        }
+    const elapsedMs = Math.max(0, now - timing.previousFrameTime);
+    timing.previousFrameTime = now;
+
+    if (!running) {
+        timing.instructionMs = 0;
+        timing.timerMs = 0;
+    } else if (elapsedMs > MAX_FRAME_GAP_MS) {
+        // Discard time spent in a background tab or a stalled frame.
+        resetTiming(now);
+    } else {
+        advanceTimers(elapsedMs);
+        executeInstructions(elapsedMs);
     }
+
     render();
     requestAnimationFrame(frame);
 }
 
 function doRun() {
     running = true;
+    resetTiming(performance.now());
     updateButtons();
 }
 
 function doPause() {
     running = false;
+    resetTiming(performance.now());
     updateButtons();
 }
 
 function doReset() {
-    if (currentRom)
-        cpu.reset(currentRom);
+    if (!currentRom)
+        return;
+
+    cpu.reset(currentRom);
+    resetTiming(performance.now());
 }
 
 function doStep() {
     if (running || !currentRom)
         return;
+
     cpu.tickTimers();
     if (!cpu.waitingForKey)
         log(cpu.step());
 }
 
 function updateButtons() {
-    document.getElementById("btn-run").disabled = running;
-    document.getElementById("btn-pause").disabled = !running;
-    document.getElementById("btn-step").disabled = running;
+    runButton.disabled = running;
+    pauseButton.disabled = !running;
+    stepButton.disabled = running;
 }
 
-function keyDown(e) {
-    if (e.code === "KeyR") {
-        if (currentRom)
+function keyDown(event) {
+    if (event.code === "KeyR") {
+        if (currentRom) {
             cpu.reset(currentRom);
+            resetTiming(performance.now());
+        }
         return;
     }
-    var k = keyMap[e.code];
-    if (k === undefined)
+
+    const key = keyMap[event.code];
+    if (key === undefined)
         return;
-    var msg = cpu.keyDown(k);
-    if (msg !== null)
-        log(msg);
+
+    const message = cpu.keyDown(key);
+    if (message !== null)
+        log(message);
 }
 
-function keyUp(e) {
-    var k = keyMap[e.code];
-    if (k === undefined)
-        return;
-    cpu.keyUp(k);
+function keyUp(event) {
+    const key = keyMap[event.code];
+    if (key !== undefined)
+        cpu.keyUp(key);
 }
 
 function log(text) {
-    var plog = document.getElementById("log");
-    plog.appendChild(document.createTextNode(text));
-    plog.appendChild(document.createElement("br"));
-    while (plog.childNodes.length > 100)
-        plog.removeChild(plog.firstChild);
+    logElement.appendChild(document.createTextNode(text));
+    logElement.appendChild(document.createElement("br"));
+    while (logElement.childNodes.length > MAX_LOG_NODES)
+        logElement.removeChild(logElement.firstChild);
 }
-
-function debug(t) {
-    var debug = document.getElementById("debug");
-    debug.innerHTML += t;
-}
-
-canvas = document.getElementById("output");
-ctx = canvas.getContext("2d");
 
 function setUrlParam(name, value) {
-    var url = new URL(window.location);
+    const url = new URL(window.location);
     url.searchParams.set(name, value);
     history.replaceState(null, "", url);
 }
 
-var romSelect = document.getElementById("rom-select");
-var i;
-for (i = 0; i < ROMS.length; i++) {
-    var opt = document.createElement("option");
-    opt.value = ROMS[i];
-    opt.textContent = ROMS[i];
-    romSelect.appendChild(opt);
+for (const name of ROMS) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    romSelect.appendChild(option);
 }
-var romParam = new URLSearchParams(window.location.search).get('rom');
-var initialRom = ROMS.indexOf(romParam) !== -1 ? romParam : DEFAULT_ROM;
-if (romParam !== null && initialRom !== romParam)
-    log("Unknown rom: " + romParam + " — using " + initialRom);
+
+const urlParams = new URLSearchParams(window.location.search);
+const requestedRom = urlParams.get("rom");
+const initialRom = ROMS.indexOf(requestedRom) !== -1 ? requestedRom : DEFAULT_ROM;
+if (requestedRom !== null && initialRom !== requestedRom)
+    log("Unknown rom: " + requestedRom + " — using " + initialRom);
+
 romSelect.value = initialRom;
 romSelect.addEventListener("change", function () {
-    loadRom(romSelect.value);
-    setUrlParam('rom', romSelect.value);
+    const name = romSelect.value;
+    loadRom(name);
+    setUrlParam("rom", name);
 });
 
-var speedSelect = document.getElementById("speed-select");
-for (i = 0; i < SPEEDS.length; i++) {
-    var sOpt = document.createElement("option");
-    sOpt.value = SPEEDS[i];
-    sOpt.textContent = SPEEDS[i] + "x";
-    speedSelect.appendChild(sOpt);
+for (const value of SPEEDS) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value + "x";
+    speedSelect.appendChild(option);
 }
-var speedParam = parseInt(new URLSearchParams(window.location.search).get('speed'), 10);
-var initialSpeed = SPEEDS.indexOf(speedParam) !== -1 ? speedParam : speed;
-if (!isNaN(speedParam) && initialSpeed !== speedParam)
-    log("Unknown speed: " + speedParam + " — using " + initialSpeed + "x");
+
+const requestedSpeed = Number.parseInt(urlParams.get("speed"), 10);
+const initialSpeed = SPEEDS.indexOf(requestedSpeed) !== -1 ? requestedSpeed : speed;
+if (!Number.isNaN(requestedSpeed) && initialSpeed !== requestedSpeed)
+    log("Unknown speed: " + requestedSpeed + " — using " + initialSpeed + "x");
+
 speed = initialSpeed;
-stepMs = baseStepMs / speed;
+stepMs = BASE_STEP_MS / speed;
 speedSelect.value = String(speed);
 speedSelect.addEventListener("change", function () {
-    speed = parseInt(speedSelect.value, 10);
-    stepMs = baseStepMs / speed;
-    setUrlParam('speed', String(speed));
+    speed = Number.parseInt(speedSelect.value, 10);
+    stepMs = BASE_STEP_MS / speed;
+    resetTiming(performance.now());
+    setUrlParam("speed", String(speed));
 });
 
-document.getElementById("btn-run").addEventListener("click", doRun);
-document.getElementById("btn-pause").addEventListener("click", doPause);
-document.getElementById("btn-step").addEventListener("click", doStep);
-document.getElementById("btn-reset").addEventListener("click", doReset);
+runButton.addEventListener("click", doRun);
+pauseButton.addEventListener("click", doPause);
+stepButton.addEventListener("click", doStep);
+resetButton.addEventListener("click", doReset);
 document.addEventListener("keydown", keyDown);
 document.addEventListener("keyup", keyUp);
-lastTime = performance.now();
+
+resetTiming(performance.now());
 updateButtons();
 loadRom(initialRom);
 requestAnimationFrame(frame);
